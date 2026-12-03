@@ -4,6 +4,7 @@ import datetime
 import hashlib
 import hmac
 import json
+import math
 import platform
 import random as _random
 import re
@@ -33,6 +34,7 @@ from typing import (
 
 from .exceptions import (
     STOREFRONT_ERROR_CODES,
+    TERMINAL_PAYMENT_ERROR_CODES,
     ApiError,
     AuthenticationError,
     ChargeError,
@@ -43,6 +45,7 @@ from .exceptions import (
     RefundError,
     RevokeError,
     StorefrontError,
+    TerminalPaymentError,
     TransportError,
 )
 from .models import (
@@ -52,10 +55,12 @@ from .models import (
     Plan,
     Refund,
     RefundList,
+    TerminalPayment,
     Transaction,
     TransactionPage,
     WebhookEndpoint,
 )
+from .statuses import REGISTER_PAYMENT_FINAL_STATUSES
 
 __version__ = "0.7.0"
 
@@ -72,6 +77,7 @@ PLANS_PATH = "/merchant-api/plans"
 AGREEMENTS_PATH = "/merchant-api/agreements"
 WEBHOOKS_PATH = "/merchant-api/webhooks"
 TRANSACTIONS_PATH = "/merchant-api/transactions"
+TERMINAL_PAYMENTS_PATH = "/merchant-api/terminal-payments"
 DEFAULT_TIMEOUT_SECONDS = 45.0  # serverless cold starts hit 10+s on dev; 15s was a coin flip
 
 #: Retries after the first attempt, unless the client is built with another ``max_retries``.
@@ -124,6 +130,23 @@ _GENERIC_FAILURE_STATUSES = frozenset({400, 401, 403, 404, 429})
 #: The charge route keeps a coded 404 as a ChargeError: PAYMENT_METHOD_NOT_FOUND and
 #: AGREEMENT_NOT_FOUND are answers about this charge, like the 409 and 422 codes.
 _CHARGE_GENERIC_FAILURE_STATUSES = frozenset({400, 401, 403, 429})
+
+#: The longest hold the gateway allows on one terminal payment read (``waitSeconds``).
+MAX_TERMINAL_PAYMENT_WAIT_SECONDS = 25
+
+#: A read with ``wait_seconds`` waits at least that long plus this margin, in seconds,
+#: whatever the client's ``timeout`` is.
+_LONG_POLL_MARGIN_SECONDS = 10.0
+
+#: The default overall limit of :meth:`DominaiteClient.wait_for_terminal_payment`, in
+#: seconds: 90 to claim, 300 for the result, and a margin.
+DEFAULT_TERMINAL_PAYMENT_WAIT_SECONDS = 400.0
+
+#: A poll that came back sooner than this without a final status is followed by a pause.
+_TERMINAL_PAYMENT_MIN_POLL_SECONDS = 1.0
+
+MAX_TERMINAL_TID_LENGTH = 50
+MAX_TERMINAL_PAYMENT_REFERENCE_LENGTH = 64
 
 #: A refund id is ``re_`` + 32 hex today, but held to the same single-path-segment rule as a
 #: payment method id rather than to its current shape.
@@ -247,9 +270,15 @@ _FINAL_5XX_CODES = frozenset(
 )
 
 
-def _worth_retrying(reply: "_Reply") -> bool:
-    """A reply the retry policy sends again: a 5xx, or PAYMENT_PROCESSING_UNAVAILABLE."""
+def _worth_retrying(reply: "_Reply", own_codes: Sequence[str] = ()) -> bool:
+    """A reply the retry policy sends again: a 5xx, or PAYMENT_PROCESSING_UNAVAILABLE.
+
+    ``own_codes`` are the codes a route answers with as its own result, even on a 5xx:
+    those are never sent again.
+    """
     code = reply.error.get("code") or reply.payload.get("errorCode")
+    if code in own_codes:
+        return False
     if code == ErrorCode.PAYMENT_PROCESSING_UNAVAILABLE.value:
         return True
     return reply.status >= 500 and code not in _FINAL_5XX_CODES
@@ -573,6 +602,16 @@ def _query_date(value: Any, name: str) -> str:
     raise ValueError("{0} must be a date or a yyyy-MM-dd string".format(name))
 
 
+def _normalize_terminal_payment_id(payment_id: Any) -> str:
+    # Signed in the lowercase hyphenated form, so that is what goes into the URL too.
+    normalized = str(payment_id or "").strip().lower()
+    if not _TRANSACTION_ID_RE.match(normalized):
+        raise ValueError(
+            "payment_id must be the terminal payment id returned by create_terminal_payment()"
+        )
+    return normalized
+
+
 def _normalize_webhook_id(webhook_id: Any) -> str:
     # Signed in the lowercase hyphenated form, the same rule as a transaction id.
     normalized = str(webhook_id or "").strip().lower()
@@ -739,7 +778,9 @@ class DominaiteClient:
             server that sends its answer slowly can hold one attempt longer. Each retry
             starts with the full value again, so with retries one call can take
             ``(max_retries + 1) * timeout`` plus the waits, or longer. For a hard limit on
-            one call, enforce it in your own code.
+            one call, enforce it in your own code. A terminal payment read with
+            ``wait_seconds`` uses at least ``wait_seconds`` plus 10 seconds for that call
+            only, when that is more.
         :param user_agent: Your own identifier, appended to the SDK's User-Agent after one
             space (for example ``"shop/1.2"``). It helps support find your calls in the
             access logs. Blank means none; a control character raises ``ValueError``.
@@ -1300,7 +1341,11 @@ class DominaiteClient:
         KEY. A replay answers 202 with the refund as it stands now.
 
         :param transaction_id: The ``transactionId`` of the payment, from
-            :meth:`create_checkout_session` or :meth:`charge_payment_method`.
+            :meth:`create_checkout_session` or :meth:`charge_payment_method` (payments key).
+            With a terminal key it is the ``transaction["id"]`` of a terminal payment you
+            started with :meth:`create_terminal_payment`. Each key sees only its own kind:
+            the other kind answers 404 ``PAYMENT_NOT_FOUND``, and so does a terminal sale
+            until its read shows ``transaction``.
         :param amount: Integer in MINOR units of the payment's currency (2500 = 25.00 EUR,
             but 2500 HUF is 2500 Ft); :func:`to_minor_units` converts a decimal exactly.
             Leave it out to refund everything still refundable. Partial refunds add up.
@@ -1316,7 +1361,8 @@ class DominaiteClient:
         :raises RefundError: The gateway answered with a code (see :class:`RefundError`
             for each one and whether it is ``retryable``).
         :raises AuthenticationError: Wrong/revoked credentials or bad signature
-            (401), or a key without the ``payments`` scope (403).
+            (401), or a key that can call no refund route (403 ``INSUFFICIENT_SCOPE``, for example a
+            reporting key). A ``payments`` key and a terminal key can call them.
         :raises RateLimitError: HTTP 429; wait ``retry_after_seconds``, then retry WITH
             the same ``idempotency_key``.
         :raises ApiError: An unexpected response.
@@ -1362,9 +1408,11 @@ class DominaiteClient:
         :returns: The :class:`Refund`, every field present (None where the gateway sent
             none).
 
-        :raises RefundError: ``PAYMENT_NOT_FOUND`` or ``REFUND_NOT_FOUND`` (404).
+        :raises RefundError: ``PAYMENT_NOT_FOUND`` (404): no payment of the kind your key
+            refunds with this id under your account. ``REFUND_NOT_FOUND`` (404): not picked up yet, see the note above.
         :raises AuthenticationError: Wrong/revoked credentials or bad signature
-            (401), or a key without the ``payments`` scope (403).
+            (401), or a key that can call no refund route (403 ``INSUFFICIENT_SCOPE``, for
+            example a reporting key). A ``payments`` key and a terminal key can call them.
         :raises RateLimitError: HTTP 429; wait ``retry_after_seconds``.
         :raises ApiError: An unexpected response.
         :raises TransportError: Network-level failure (safe to retry).
@@ -1390,10 +1438,11 @@ class DominaiteClient:
             ``currency`` and ``transactionId``. ``refunds`` holds the refunds created
             through this API; the two amounts count every refund of the payment.
 
-        :raises RefundError: ``PAYMENT_NOT_FOUND`` (404): no payment with this id under
-            your account.
+        :raises RefundError: ``PAYMENT_NOT_FOUND`` (404): no payment of the kind your key
+            refunds with this id under your account.
         :raises AuthenticationError: Wrong/revoked credentials or bad signature
-            (401), or a key without the ``payments`` scope (403).
+            (401), or a key that can call no refund route (403 ``INSUFFICIENT_SCOPE``, for
+            example a reporting key). A ``payments`` key and a terminal key can call them.
         :raises RateLimitError: HTTP 429; wait ``retry_after_seconds``.
         :raises ApiError: An unexpected response.
         :raises TransportError: Network-level failure or a 5xx, ``MERCHANT_API_UNAVAILABLE``
@@ -1402,6 +1451,216 @@ class DominaiteClient:
         normalized = _normalize_transaction_id(transaction_id)
         reply = self._send("GET", PAYMENTS_PATH + "/" + normalized + "/refunds", None, "")
         return _refund_list(reply)
+
+    def create_terminal_payment(
+        self,
+        tid: str,
+        amount: int,
+        currency: str,
+        reference: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+        extra: Optional[Mapping[str, Any]] = None,
+    ) -> TerminalPayment:
+        """Start a card payment on one of your terminals, from your register.
+
+        Answers the new payment with ``status`` ``pending`` (HTTP 201), or the same payment
+        on a replay (HTTP 200). Nothing is charged yet: the Dominaite POS app on the
+        terminal has 90 seconds to take the request, then the customer pays on the
+        terminal. Follow it with :meth:`wait_for_terminal_payment`.
+
+        Needs a terminal key (scope ``terminal-payments``). The ``Idempotency-Key`` is
+        required and signed. Derive it from your sale (the receipt or basket id), never per
+        attempt. The same key with the same body answers the same payment and never starts
+        a second one, so the client retries this call after a network failure or a 5xx
+        with that key. The exception is ``IDENTITY_UNAVAILABLE`` (503): it is the route's own
+        answer and is never sent again, and a new attempt needs a new key. A new key always
+        starts a new payment.
+
+        :param tid: The terminal's TID, as you see it on the terminal. At most 50
+            characters.
+        :param amount: Integer in MINOR units of the currency exponent the gateway uses
+            (10100 is 101.00 EUR, 1500 is 1,500 HUF); :func:`to_minor_units` converts a
+            decimal exactly. Above 0.
+        :param currency: ISO 4217 code in upper case. It must be the currency the terminal
+            takes.
+        :param reference: Your own reference for the sale, at most 64 characters. Echoed on
+            reads and on webhooks.
+        :param idempotency_key: Required. Omitting it raises ``ValueError`` before anything
+            is sent.
+        :param extra: More request fields, sent as given in the signed body. A key here
+            replaces the same key set by the arguments above.
+        :returns: The :class:`TerminalPayment`. Fields the gateway left out are absent.
+
+        :raises ValueError: A bad argument. Nothing was sent.
+        :raises TerminalPaymentError: The gateway answered with a code (see the class for
+            each one). ``TERMINAL_BUSY`` is ``retryable`` with the SAME key. The cancelled
+            ones (``TERMINAL_PAYMENT_NO_DEVICE``, ``TERMINAL_PAYMENT_MULTIPLE_DEVICES``,
+            ``TERMINAL_PAYMENT_DEVICE_OFFLINE``, ``IDENTITY_UNAVAILABLE``) need a NEW key.
+        :raises AuthenticationError: Wrong/revoked credentials or bad signature (401), a key
+            without the ``terminal-payments`` scope (403 ``INSUFFICIENT_SCOPE``), or
+            terminal payments not switched on for the location (403
+            ``TERMINAL_PAYMENTS_NOT_ENABLED``).
+        :raises RateLimitError: HTTP 429; wait ``retry_after_seconds``, then retry WITH the
+            same ``idempotency_key``.
+        :raises ApiError: An unexpected response, or a 404 with no code (terminal payments
+            are switched off for the platform).
+        :raises TransportError: Network-level failure or a 5xx, ``SERVICE_UNAVAILABLE``
+            included. Retry WITH the same ``idempotency_key``.
+        """
+        if not isinstance(tid, str) or tid.strip() == "":
+            raise ValueError("tid must be the terminal's TID, a non-empty string")
+        if len(tid) > MAX_TERMINAL_TID_LENGTH:
+            raise ValueError(
+                "tid must be at most {0} characters".format(MAX_TERMINAL_TID_LENGTH)
+            )
+        # bool is an int in Python; True must not go out as a payment of 1.
+        if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
+            raise ValueError(
+                "amount must be a positive integer in MINOR units (e.g. 2500 for 25.00 EUR)"
+            )
+        _validate_currency(currency)
+        if reference is not None:
+            if not isinstance(reference, str):
+                raise ValueError("reference must be a string")
+            if len(reference) > MAX_TERMINAL_PAYMENT_REFERENCE_LENGTH:
+                raise ValueError(
+                    "reference must be at most {0} characters".format(
+                        MAX_TERMINAL_PAYMENT_REFERENCE_LENGTH
+                    )
+                )
+        key = _normalize_idempotency_key(idempotency_key)
+
+        body: Dict[str, Any] = {"tid": tid, "amount": amount, "currency": currency}
+        if reference is not None:
+            body["reference"] = reference
+        if extra is not None:
+            body.update(extra)
+
+        # IDENTITY_UNAVAILABLE on a 503 is the route's own answer (the request was cancelled
+        # and a retry needs a new key), so it is not retried. SERVICE_UNAVAILABLE is, with
+        # the same key.
+        reply = self._send(
+            "POST", TERMINAL_PAYMENTS_PATH, body, key, own_codes=("IDENTITY_UNAVAILABLE",)
+        )
+        return _terminal_payment_result(reply)
+
+    def get_terminal_payment(
+        self, payment_id: str, wait_seconds: Optional[int] = None
+    ) -> TerminalPayment:
+        """Read one terminal payment.
+
+        With ``wait_seconds`` (a whole number, 0 to 25) the answer is held until the status
+        is final, or until the wait ends with the status as it is then. Without it the
+        answer is immediate. A long wait is not cut by the client's ``timeout``: this call
+        waits at least ``wait_seconds`` plus 10 seconds. The query string is not part of
+        the signed path. Signed with an empty idempotency key and an empty body, like
+        :meth:`get_status`.
+
+        Only a read carries ``transaction``, the linked payment record, and only once it is
+        linked. The status can be any string: an unrecognised one comes back as it was
+        sent.
+
+        :param payment_id: The ``id`` from :meth:`create_terminal_payment`.
+        :param wait_seconds: Whole number from 0 to 25, or None to read at once.
+        :returns: The :class:`TerminalPayment`. Fields the gateway left out are absent.
+
+        :raises ValueError: A bad argument. Nothing was sent.
+        :raises TerminalPaymentError: ``TERMINAL_PAYMENT_NOT_FOUND`` (404): no payment with
+            this id under your account, or at another location than your key's.
+        :raises AuthenticationError: Wrong/revoked credentials or bad signature (401), or a
+            key without the ``terminal-payments`` scope (403).
+        :raises RateLimitError: HTTP 429; wait ``retry_after_seconds``.
+        :raises ApiError: An unexpected response.
+        :raises TransportError: Network-level failure or a 5xx (safe to retry).
+        """
+        normalized = _normalize_terminal_payment_id(payment_id)
+        query: Optional[Dict[str, str]] = None
+        timeout: Optional[float] = None
+        if wait_seconds is not None:
+            if (
+                isinstance(wait_seconds, bool)
+                or not isinstance(wait_seconds, int)
+                or wait_seconds < 0
+                or wait_seconds > MAX_TERMINAL_PAYMENT_WAIT_SECONDS
+            ):
+                raise ValueError(
+                    "wait_seconds must be a whole number from 0 to {0}".format(
+                        MAX_TERMINAL_PAYMENT_WAIT_SECONDS
+                    )
+                )
+            query = {"waitSeconds": str(wait_seconds)}
+            timeout = max(self._timeout, wait_seconds + _LONG_POLL_MARGIN_SECONDS)
+        reply = self._send(
+            "GET",
+            TERMINAL_PAYMENTS_PATH + "/" + normalized,
+            None,
+            "",
+            query=query,
+            timeout=timeout,
+        )
+        return _terminal_payment_result(reply)
+
+    def wait_for_terminal_payment(
+        self,
+        payment_id: str,
+        give_up_after_seconds: float = DEFAULT_TERMINAL_PAYMENT_WAIT_SECONDS,
+    ) -> TerminalPayment:
+        """Read a terminal payment with the long poll, again and again, until its status is
+        one of :data:`REGISTER_PAYMENT_FINAL_STATUSES`, and return that payment.
+
+        A final status is a result, never an exception: ``approved``, ``declined``,
+        ``cancelled``, ``expired`` and ``unknown`` all return. ``unknown`` means the
+        terminal may have charged the card and we do not know yet. Do not charge the
+        customer again by any other way (another request, another terminal, cash) until
+        you know. It can still move to ``approved`` or ``declined``: read it again later
+        with :meth:`get_terminal_payment`.
+
+        The limit is checked between reads, so one read can run past it: a long poll holds
+        up to 25 seconds, and the client's retries on a network error or a 5xx add more.
+        If the limit passes first, the last payment read is returned with a status that is
+        not final: check it before you act on it. A status this SDK does not know counts as
+        not final. A read that comes back at once without a final status is followed by a
+        pause of up to one second, so the loop never spins.
+
+        An exception raised here does not mean the payment failed: it may still be live on
+        the terminal. Read it again, and never start a second one for the sale.
+
+        :param payment_id: The ``id`` from :meth:`create_terminal_payment`.
+        :param give_up_after_seconds: Overall limit in seconds, 0 or more. Default 400: the
+            90 seconds a terminal app has to take the request, plus the 300 seconds it has
+            for the result, plus a margin. 0 reads once. It is checked between reads, so
+            one read can run past it.
+        :returns: The last :class:`TerminalPayment` read.
+
+        :raises ValueError: A bad argument. Nothing was sent.
+        :raises TerminalPaymentError: See :meth:`get_terminal_payment`.
+        :raises AuthenticationError: See :meth:`get_terminal_payment`.
+        :raises RateLimitError: HTTP 429.
+        :raises ApiError: An unexpected response.
+        :raises TransportError: Network-level failure or a 5xx on a read.
+        """
+        normalized = _normalize_terminal_payment_id(payment_id)
+        if (
+            isinstance(give_up_after_seconds, bool)
+            or not isinstance(give_up_after_seconds, (int, float))
+            or not math.isfinite(give_up_after_seconds)
+            or give_up_after_seconds < 0
+        ):
+            raise ValueError("give_up_after_seconds must be a number of seconds, 0 or more")
+        deadline = time.monotonic() + give_up_after_seconds
+        while True:
+            started = time.monotonic()
+            wait_seconds = min(
+                MAX_TERMINAL_PAYMENT_WAIT_SECONDS, int(math.ceil(max(0.0, deadline - started)))
+            )
+            payment = self.get_terminal_payment(normalized, wait_seconds=wait_seconds)
+            now = time.monotonic()
+            if payment["status"] in REGISTER_PAYMENT_FINAL_STATUSES or now >= deadline:
+                return payment
+            # A read that came back at once without a final status must not become a
+            # tight loop.
+            if now - started < _TERMINAL_PAYMENT_MIN_POLL_SECONDS:
+                self._sleep(min(_TERMINAL_PAYMENT_MIN_POLL_SECONDS, deadline - now))
 
     def create_plan(
         self,
@@ -1895,6 +2154,8 @@ class DominaiteClient:
         signed: bool = True,
         query: Optional[Mapping[str, str]] = None,
         retry: Optional[_RetryPolicy] = None,
+        timeout: Optional[float] = None,
+        own_codes: Sequence[str] = (),
     ) -> _Reply:
         """Send one call, with the retry policy when the call may be repeated.
 
@@ -1904,7 +2165,9 @@ class DominaiteClient:
         ``_send_once`` raises for it (401, 403, 429, a redirect), comes back at once.
 
         The body is serialized once. Every attempt sends the same bytes under the same key;
-        only the timestamp and the signature over it are new.
+        only the timestamp and the signature over it are new. ``timeout`` replaces the
+        client's socket timeout for each attempt of this call. ``own_codes`` are codes of a
+        5xx that the route answers with as its own result: they are not retried.
         """
         if body is None:
             payload: Optional[str] = None
@@ -1919,13 +2182,15 @@ class DominaiteClient:
         for attempt in range(attempts):
             failure: Union[TransportError, _Reply]
             try:
-                reply = self._send_once(method, path, payload, idempotency_key, signed, query)
+                reply = self._send_once(
+                    method, path, payload, idempotency_key, signed, query, timeout
+                )
             except TransportError as error:
                 if attempt + 1 >= attempts:
                     raise
                 failure = error
             else:
-                if attempt + 1 >= attempts or not _worth_retrying(reply):
+                if attempt + 1 >= attempts or not _worth_retrying(reply, own_codes):
                     return reply
                 failure = reply
             wait = policy.delay(attempt, self._random)
@@ -1947,6 +2212,7 @@ class DominaiteClient:
         idempotency_key: str,
         signed: bool = True,
         query: Optional[Mapping[str, str]] = None,
+        timeout: Optional[float] = None,
     ) -> _Reply:
         """Sign, send and parse one request.
 
@@ -1954,6 +2220,7 @@ class DominaiteClient:
         key) is what gets signed. ``signed=False`` is for the one anonymous route, the
         integration contract: no key id, timestamp or signature goes out. ``query`` goes
         into the URL only: the gateway signs the bare path, never a query string.
+        ``timeout`` replaces the client's socket timeout for this attempt.
 
         Transport failures, redirects, non-JSON bodies, authentication failures (401,
         403) and rate limiting (429) raise here because they mean the same thing on
@@ -1987,7 +2254,9 @@ class DominaiteClient:
         started = time.monotonic()
         try:
             try:
-                with self._opener.open(request, timeout=self._timeout) as response:
+                with self._opener.open(
+                    request, timeout=self._timeout if timeout is None else timeout
+                ) as response:
                     status = response.status
                     headers_received = getattr(response, "headers", None)
                     raw = _read_bounded(response)
@@ -2214,6 +2483,12 @@ def _auth_message(status: int, code: str, server_message: Any) -> str:
             named.rstrip(".") + ". Use a key that holds that scope; a key's scopes are "
             "fixed when it is issued."
         )
+    if code == ErrorCode.TERMINAL_PAYMENTS_NOT_ENABLED:
+        return (
+            "Terminal payments are not switched on for the terminal's location. Nothing "
+            "was created. An Owner or Admin of your account switches them on in the "
+            "location's settings."
+        )
     if code == ErrorCode.VERIFY_ONLY_NOT_ENABLED:
         return (
             "Verify-only sessions are not enabled for your account. Nothing was created. "
@@ -2316,6 +2591,73 @@ def _refund_failure(reply: _Reply) -> DominaiteError:
         error_code="UNEXPECTED_STATUS",
         request_id=reply.request_id,
     )
+
+
+def _terminal_payment_result(reply: _Reply) -> TerminalPayment:
+    """Read a terminal payment route's reply: the payment on a 2xx, a TerminalPaymentError
+    for the route's codes, the generic reading otherwise."""
+    if 200 <= reply.status < 300:
+        if isinstance(reply.payload.get("id"), str) and isinstance(
+            reply.payload.get("status"), str
+        ):
+            return cast(
+                TerminalPayment, _result(_terminal_payment(reply.payload), reply)
+            )
+        raise ApiError(
+            reply.status,
+            "The API answered the terminal payment without a payment body",
+            error_code="UNEXPECTED_RESPONSE",
+            request_id=reply.request_id,
+        )
+    raise _terminal_payment_failure(reply)
+
+
+def _terminal_payment_failure(reply: _Reply) -> DominaiteError:
+    """The error for a terminal payment route's reply that is not a 2xx."""
+    error_code = reply.error.get("code") or reply.payload.get("errorCode")
+    # A 4xx with one of the route's codes is its own answer. IDENTITY_UNAVAILABLE is the one
+    # 5xx that is: the request was cancelled. Every other 5xx stays a TransportError. A 404
+    # with no code (terminal payments off for the platform) stays the generic ApiError.
+    if error_code in TERMINAL_PAYMENT_ERROR_CODES and (
+        400 <= reply.status < 500
+        or (reply.status >= 500 and error_code == ErrorCode.IDENTITY_UNAVAILABLE.value)
+    ):
+        return TerminalPaymentError(
+            reply.status,
+            str(error_code),
+            str(
+                reply.error.get("message")
+                or reply.payload.get("errorMessage")
+                or "The terminal payment request was refused."
+            ),
+            result=dict(reply.envelope),
+            request_id=reply.request_id,
+        )
+    if reply.status >= 400:
+        return _rejection(reply)
+    return ApiError(
+        reply.status,
+        "Unexpected HTTP {0} response; the Dominaite API answers 2xx or a "
+        "documented error. Check base_url and anything proxying it.".format(reply.status),
+        error_code="UNEXPECTED_STATUS",
+        request_id=reply.request_id,
+    )
+
+
+def _terminal_payment(data: Dict[str, Any]) -> Dict[str, Any]:
+    """The payment as sent: absent fields stay absent, unknown fields and statuses survive.
+
+    Only the fields every payment has are filled in, so a read never fails on one of them.
+    """
+    payment = dict(data)
+    payment["id"] = str(data.get("id"))
+    payment["status"] = str(data.get("status"))
+    for key in ("tid", "currency", "terminalReference", "createdAt", "expiresAt"):
+        value = data.get(key)
+        payment[key] = value if isinstance(value, str) else ""
+    amount = data.get("amount")
+    payment["amount"] = amount if isinstance(amount, int) and not isinstance(amount, bool) else 0
+    return payment
 
 
 def _optional_str(data: Dict[str, Any], key: str) -> Optional[str]:

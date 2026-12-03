@@ -116,6 +116,76 @@ class RefundList(TypedDict):
     refunds: List[Refund]
 
 
+class TerminalPaymentResult(TypedDict, total=False):
+    """What a register payment says about the sale as the terminal reported it.
+
+    Each key is absent when the gateway did not send it. ``maskedPan`` is never the full
+    card number. ``message`` is the terminal's text for your staff: do not branch on it.
+    """
+
+    resultCode: str
+    authorizationCode: str
+    maskedPan: str
+    cardScheme: str
+    terminalTransactionId: str
+    message: str
+
+
+class TerminalPaymentTransaction(TypedDict):
+    """The payment record linked to a register payment. Only reads carry it.
+
+    ``id`` is the ``data.transactionId`` of this sale's ``payment.*`` webhooks. ``status``
+    is the payment record's status now: for money, it wins over the register payment's.
+    ``linkedAt`` is ISO 8601 UTC.
+    """
+
+    id: str
+    status: str
+    linkedAt: str
+
+
+class _TerminalPaymentRequired(TypedDict):
+    id: str
+    status: str
+    tid: str
+    amount: int
+    currency: str
+    terminalReference: str
+    createdAt: str
+    expiresAt: str
+
+
+class TerminalPayment(_TerminalPaymentRequired, total=False):
+    """A card payment that your register started on one of your terminals.
+
+    As :meth:`DominaiteClient.create_terminal_payment`,
+    :meth:`DominaiteClient.get_terminal_payment` and
+    :meth:`DominaiteClient.wait_for_terminal_payment` return it. The gateway leaves out a
+    field that has no value, and so does the SDK: the keys below the required ones are
+    absent, not None. Fields the SDK does not know are carried through as sent.
+
+    - ``status``: a :class:`RegisterPaymentStatus` value, or a string this SDK does not
+      know. The status is open: an unknown value counts as not final.
+    - ``amount``: minor units, as you sent it.
+    - ``terminalReference``: ``TP`` and 16 characters, the invoice number the terminal
+      uses for the sale.
+    - ``expiresAt``: ``createdAt`` plus 90 seconds. A request no app has taken by then is
+      ``expired``.
+    - ``reference``: your own reference, when you sent one.
+    - ``claimedAt``, ``completedAt``: ISO 8601 UTC.
+    - ``result``: on ``approved``, ``declined`` and ``unknown`` only. An empty dict on an
+      ``unknown`` the terminal never reported.
+    - ``transaction``: reads only (the create and its replay leave it out), and only once
+      the payment record is linked. It can arrive later than the status.
+    """
+
+    reference: str
+    claimedAt: str
+    completedAt: str
+    result: TerminalPaymentResult
+    transaction: TerminalPaymentTransaction
+
+
 class _CheckoutSessionRequired(TypedDict):
     transactionId: str
     orderId: str

@@ -69,6 +69,21 @@ class ErrorCode(str, Enum):
     REFUND_AMOUNT_EXCEEDED = "REFUND_AMOUNT_EXCEEDED"
     REFUND_FAILED = "REFUND_FAILED"
 
+    # Terminal payments (TerminalPaymentError, with the exceptions named in
+    # TERMINAL_PAYMENT_ERROR_CODES). IDEMPOTENCY_KEY_REQUIRED, IDEMPOTENCY_KEY_REUSED,
+    # INSUFFICIENT_SCOPE and INVALID_CURRENCY are named elsewhere in this enum.
+    TERMINAL_NOT_FOUND = "TERMINAL_NOT_FOUND"
+    TERMINAL_NOT_IN_POS_MODE = "TERMINAL_NOT_IN_POS_MODE"
+    TERMINAL_BUSY = "TERMINAL_BUSY"
+    TERMINAL_PAYMENT_CURRENCY_MISMATCH = "TERMINAL_PAYMENT_CURRENCY_MISMATCH"
+    TERMINAL_PAYMENTS_NOT_ENABLED = "TERMINAL_PAYMENTS_NOT_ENABLED"
+    TERMINAL_PAYMENT_NO_DEVICE = "TERMINAL_PAYMENT_NO_DEVICE"
+    TERMINAL_PAYMENT_MULTIPLE_DEVICES = "TERMINAL_PAYMENT_MULTIPLE_DEVICES"
+    TERMINAL_PAYMENT_DEVICE_OFFLINE = "TERMINAL_PAYMENT_DEVICE_OFFLINE"
+    IDENTITY_UNAVAILABLE = "IDENTITY_UNAVAILABLE"
+    TERMINAL_PAYMENT_NOT_FOUND = "TERMINAL_PAYMENT_NOT_FOUND"
+    SERVICE_UNAVAILABLE = "SERVICE_UNAVAILABLE"
+
     # Subscription refusals on create (CheckoutRefusedError, HTTP 200 with success false).
     AGREEMENT_NOT_FOUND = "AGREEMENT_NOT_FOUND"
     AGREEMENT_NOT_PENDING = "AGREEMENT_NOT_PENDING"
@@ -264,6 +279,32 @@ REFUND_ERROR_CODES: Tuple[str, ...] = (
     "IDEMPOTENCY_KEY_REQUIRED",
 )
 
+#: Every code the terminal payment routes answer with, in contract order. Not every one
+#: raises :class:`TerminalPaymentError`: ``INSUFFICIENT_SCOPE`` and
+#: ``TERMINAL_PAYMENTS_NOT_ENABLED`` are HTTP 403, so they raise
+#: :class:`AuthenticationError` like on every route, and ``SERVICE_UNAVAILABLE`` is a 503
+#: that the client retries, so it ends as a :class:`TransportError`.
+TERMINAL_PAYMENT_ERROR_CODES: Tuple[str, ...] = (
+    "TERMINAL_NOT_FOUND",
+    "TERMINAL_NOT_IN_POS_MODE",
+    "TERMINAL_BUSY",
+    "TERMINAL_PAYMENT_CURRENCY_MISMATCH",
+    "TERMINAL_PAYMENTS_NOT_ENABLED",
+    "TERMINAL_PAYMENT_NO_DEVICE",
+    "TERMINAL_PAYMENT_MULTIPLE_DEVICES",
+    "TERMINAL_PAYMENT_DEVICE_OFFLINE",
+    "IDENTITY_UNAVAILABLE",
+    "TERMINAL_PAYMENT_NOT_FOUND",
+    "INVALID_CURRENCY",
+    "IDEMPOTENCY_KEY_REQUIRED",
+    "IDEMPOTENCY_KEY_REUSED",
+    "INSUFFICIENT_SCOPE",
+    "SERVICE_UNAVAILABLE",
+)
+
+#: The terminal payment codes where the same request can succeed later.
+_RETRYABLE_TERMINAL_PAYMENT_ERROR_CODES = frozenset({"TERMINAL_BUSY"})
+
 #: The ``failureCode`` values a failed refund can carry, in contract order. Treat a value
 #: that is not listed as ``REFUND_FAILED``.
 REFUND_FAILURE_CODES: Tuple[str, ...] = (
@@ -417,10 +458,15 @@ class AuthenticationError(DominaiteError):
     not do this. Do not rotate the key or touch the clock for it:
 
     - ``INSUFFICIENT_SCOPE``: the key does not hold the scope this route needs. A
-      ``payments`` key makes payments; a reporting key holds ``transactions:read``,
-      ``webhooks:manage`` or both. Use a key with the right scope.
+      ``payments`` key makes payments and refunds online payments; a reporting key holds
+      ``transactions:read``, ``webhooks:manage`` or both; a terminal key holds
+      ``terminal-payments`` alone and also calls ping, the contract and the refund
+      routes. Use a key with the right scope.
     - ``VERIFY_ONLY_NOT_ENABLED``: ``verify_only`` sessions are not enabled for your
       account. Nothing was created. We switch it on for your account: ask support.
+    - ``TERMINAL_PAYMENTS_NOT_ENABLED``: terminal payments are not switched on for the
+      terminal's location. Nothing was created. An Owner or Admin of your account switches
+      them on in the location's settings.
 
     ``result`` is the whole JSON body the API sent.
     """
@@ -580,8 +626,10 @@ class RefundError(ApiError):
     call WITH THE SAME idempotency key can succeed later, and ``retry_stop_after_seconds``
     how long to keep trying (None when not retryable). Branch on ``error_code``:
 
-    - ``PAYMENT_NOT_FOUND`` (404): no card-not-present payment with this id under your
-      account. Not retryable.
+    - ``PAYMENT_NOT_FOUND`` (404): no payment of the kind your key refunds with this id
+      under your account. A payments key sees online payments only. A terminal key sees
+      only the sales its own terminal payments started, and only once the terminal payment
+      shows ``transaction``. Not retryable.
     - ``REFUND_NOT_FOUND`` (404, :meth:`DominaiteClient.get_refund` only): right after the
       202 the refund may not be picked up yet. Retryable for up to 60 seconds; after that
       the id is unknown.
@@ -617,6 +665,53 @@ class RefundError(ApiError):
         self.retry_stop_after_seconds = REFUND_RETRY_WINDOWS_SECONDS.get(error_code)
         #: True when the same call with the same key can still succeed.
         self.retryable = self.retry_stop_after_seconds is not None
+
+
+class TerminalPaymentError(ApiError):
+    """A terminal payment route answered with an error code instead of a payment.
+
+    ``http_status`` and ``error_code`` say what happened, and ``retryable`` whether the
+    same request can succeed later. Branch on ``error_code``:
+
+    - ``TERMINAL_BUSY`` (409, retryable): another request on this terminal is pending or
+      claimed. Nothing was created. Read your own earlier attempt instead of sending
+      again, or retry with the SAME key once the other request ended, for at most 390
+      seconds. The client never retries it for you.
+    - ``TERMINAL_NOT_FOUND`` (404), ``TERMINAL_NOT_IN_POS_MODE`` (409),
+      ``TERMINAL_PAYMENT_CURRENCY_MISMATCH`` (422), ``INVALID_CURRENCY`` (400): fix the
+      request. Nothing was created.
+    - ``TERMINAL_PAYMENT_NO_DEVICE``, ``TERMINAL_PAYMENT_MULTIPLE_DEVICES``,
+      ``TERMINAL_PAYMENT_DEVICE_OFFLINE`` (409) and ``IDENTITY_UNAVAILABLE`` (503): the
+      request was created and at once cancelled. The same key answers that cancelled
+      request. Fix the cause, then use a NEW key. ``IDENTITY_UNAVAILABLE`` is not retried
+      by the client.
+    - ``IDEMPOTENCY_KEY_REUSED`` (422): the key was first used for another tid, amount,
+      currency or reference. ``IDEMPOTENCY_KEY_REQUIRED`` (400): the key was missing or
+      too long.
+    - ``TERMINAL_PAYMENT_NOT_FOUND`` (404, read): no request with this id under your
+      account.
+
+    The 403 codes ``INSUFFICIENT_SCOPE`` and ``TERMINAL_PAYMENTS_NOT_ENABLED`` raise
+    :class:`AuthenticationError`, and a 503 ``SERVICE_UNAVAILABLE`` raises
+    :class:`TransportError` (retried with the same key first). Subclasses
+    :class:`ApiError`, so ``except ApiError`` still catches it. ``result`` is the whole
+    envelope the gateway sent.
+    """
+
+    def __init__(
+        self,
+        http_status: int,
+        error_code: str,
+        message: str,
+        result: Optional[Dict[str, Any]] = None,
+        *,
+        request_id: Optional[str] = None,
+    ) -> None:
+        super().__init__(
+            http_status, message, error_code=error_code, result=result, request_id=request_id
+        )
+        #: True when the same request can succeed later (``TERMINAL_BUSY``).
+        self.retryable = error_code in _RETRYABLE_TERMINAL_PAYMENT_ERROR_CODES
 
 
 class WebhookVerificationError(DominaiteError):
