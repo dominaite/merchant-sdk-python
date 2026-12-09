@@ -622,6 +622,7 @@ def _checkout_request(
     agreement_id: Optional[str] = None,
     consent: Optional[Mapping[str, Any]] = None,
     location_id: Optional[Any] = None,
+    skip_payer_fields: Optional[Sequence[str]] = None,
     extra: Optional[Mapping[str, Any]] = None,
 ) -> Tuple[Dict[str, Any], str]:
     """Check the arguments of a checkout session and build its body and key."""
@@ -659,6 +660,8 @@ def _checkout_request(
     if location_id is not None:
         # A uuid.UUID goes out in its canonical string form.
         body["locationId"] = str(location_id)
+    if skip_payer_fields is not None:
+        body["skipPayerFields"] = list(skip_payer_fields)
     if extra is not None:
         body.update(extra)
     return body, key
@@ -862,6 +865,7 @@ class DominaiteClient:
         agreement_id: Optional[str] = None,
         consent: Optional[Mapping[str, Any]] = None,
         location_id: Optional[Any] = None,
+        skip_payer_fields: Optional[Sequence[str]] = None,
         extra: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Create a hosted checkout session for one payment.
@@ -892,11 +896,16 @@ class DominaiteClient:
             a reload or retry of the same order replays the same session; retrying with
             the same key never creates a second payment. Omitting it raises
             ``ValueError`` before anything is sent.
-        :param save_card: Ask the gateway to keep the card on file once this payment is
-            approved, so you can charge it again with :meth:`charge_payment_method`.
-            The stored method shows up as ``storedPaymentMethod`` on :meth:`get_status` after
-            the payment succeeds; a declined first payment stores nothing. The card
-            details never reach you: you get an id, a brand and the last four digits.
+        :param save_card: ``True`` asks the checkout to save the payer's card for later
+            charges you initiate (see :meth:`charge_payment_method`). You assert that the
+            cardholder consented on your page: the checkout's own save-card checkbox is
+            pre-ticked and hidden. ``False`` makes a one-off payment and hides that
+            checkbox, so the payer is never offered card saving. Leave it out (None) for a
+            one-off payment where the checkout shows the checkbox. Forced on when
+            ``agreement_id`` is sent. The stored method shows up as ``storedPaymentMethod``
+            on :meth:`get_status` after the payment succeeds; a declined first payment
+            stores nothing. The card details never reach you: you get an id, a brand and
+            the last four digits.
         :param integration: How the payer enters the card: ``"widget"`` (the default when
             omitted) or ``"fields"`` for card fields in your own page (see
             :class:`CheckoutIntegration`). Card fields are enabled per merchant on request;
@@ -922,6 +931,15 @@ class DominaiteClient:
             unless the agreement already carries consent in one of those versions.
         :param location_id: The storefront (online location) to attribute the session
             to, a UUID or its string form. A key bound to one storefront refuses another.
+        :param skip_payer_fields: Payer fields the checkout widget must not ask for, even
+            when you do not send them in ``customer``. Any of ``"firstName"``,
+            ``"lastName"``, ``"phone"``, ``"address"``, ``"city"``, ``"postalCode"``,
+            ``"state"``. The SDK does not check the values: any other value is refused with
+            a 400 ``INVALID_SELECTION`` on ``skipPayerFields``. Email cannot be skipped on a
+            card payment: send ``customer.email``, or the widget asks for it. Fields you do
+            send are hidden anyway, so list only the ones you do not have. With all seven
+            listed and ``customer.email`` sent, the widget asks only for the card. Widget
+            only: card fields never ask for these. Left out of the body when None.
         :param extra: More request fields, sent as given. Use it for a field the API
             accepts that this version of the SDK does not model yet. A key here replaces
             the same key set by the arguments above.
@@ -963,6 +981,7 @@ class DominaiteClient:
             agreement_id=agreement_id,
             consent=consent,
             location_id=location_id,
+            skip_payer_fields=skip_payer_fields,
             extra=extra,
         )
         return self._open_checkout_session(body, key, None)
