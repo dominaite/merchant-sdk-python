@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 - `create_checkout_session` takes `skip_payer_fields`, sent as `skipPayerFields`. It lists the
   payer fields the checkout widget must not ask for. The API accepts it from the gateway release
