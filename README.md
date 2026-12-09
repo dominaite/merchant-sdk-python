@@ -362,6 +362,29 @@ API refuses a value over its limit with a 400, which arrives as `ApiError` with 
 `VALIDATION_ERROR`. `error.result["error"]["validationErrors"]` names the field, for example
 `{"field": "customer.postalCode", "code": "MAX_LENGTH"}`. Do not retry: fix the value first.
 
+### Skip payer fields
+
+Pass `skip_payer_fields` to stop the checkout widget asking for fields you do not have. It takes
+any of `firstName`, `lastName`, `phone`, `address`, `city`, `postalCode` and `state`.
+
+```python
+session = client.create_checkout_session(
+    amount=2500,
+    currency="EUR",
+    order_reference="order-1042",
+    customer={"email": "ada@example.com"},
+    skip_payer_fields=["firstName", "lastName", "phone", "address", "city", "postalCode", "state"],
+    idempotency_key=order_idempotency_key("order", "1042", 2500, "EUR"),
+)
+```
+
+1. Email cannot be skipped on a card payment. Send `customer.email`, or the widget asks for it.
+2. Fields you send in `customer` are hidden anyway. List only the ones you do not have.
+3. With all seven listed and `customer.email` sent, the widget asks only for the card.
+4. Card fields never ask for these, so the option applies to the widget only.
+5. The SDK does not check the values. The API refuses any other value with a 400
+   `INVALID_SELECTION` on `skipPayerFields`.
+
 ## Card fields
 
 Instead of the hosted widget, you can render card fields inside your own checkout page. Card
@@ -420,6 +443,11 @@ a `storedPaymentMethod` with an opaque `id` (`pm_` + 32 hex characters), the `br
 and the expiry, and that `id` is what you charge and revoke with. Store it against your customer.
 (`paymentMethod` on the same status is something else: the gateway's string category of how the
 payer paid, `card`, `wallet` and so on.)
+
+`save_card=True` means you assert that the cardholder consented on your page. The checkout's own
+save-card checkbox is then pre-ticked and hidden. `save_card=False` makes a one-off payment and
+hides that checkbox, so the payer is never offered card saving. Leave it out for a one-off payment
+where the checkout shows the checkbox. It is forced on when you send `agreement_id`.
 
 Saving a card needs no switch. We switch stored-card charges on for your account. Until then,
 `charge_payment_method()` raises a 503 `ChargeError` with `PAYMENT_METHOD_CHARGES_DISABLED`. It
