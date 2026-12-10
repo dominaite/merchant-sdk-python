@@ -106,6 +106,9 @@ class ErrorCode(str, Enum):
     WEBHOOK_ALREADY_REGISTERED = "WEBHOOK_ALREADY_REGISTERED"
     WEBHOOK_URL_REJECTED = "WEBHOOK_URL_REJECTED"
 
+    # Versioning (ApiError, HTTP 400). The Dominaite-Version header named an unknown version.
+    UNSUPPORTED_API_VERSION = "UNSUPPORTED_API_VERSION"
+
     # Generic codes on any route. VALIDATION_ERROR (400) lists the refused fields in
     # ``result["error"]["validationErrors"]``; INTERNAL_ERROR comes with a 500.
     VALIDATION_ERROR = "VALIDATION_ERROR"
@@ -163,6 +166,12 @@ VALIDATION_ERROR_CODES: Tuple[str, ...] = ("IDEMPOTENCY_KEY_REQUIRED",)
 #: ``INSUFFICIENT_SCOPE`` means the key does not hold the route's scope (``payments``,
 #: ``transactions:read`` or ``webhooks:manage``), and a key's scopes are fixed when it is issued.
 AUTHORIZATION_ERROR_CODES: Tuple[str, ...] = ("INSUFFICIENT_SCOPE",)
+
+#: The codes of the contract's versioning group, HTTP 400. They arrive as :class:`ApiError`
+#: with the code on ``error_code``. ``UNSUPPORTED_API_VERSION`` means the ``Dominaite-Version``
+#: header named a version the API does not know. Nothing ran. ``result["error"]["params"]``
+#: carries ``requested`` and ``supported``. Not retryable. This SDK does not send the header.
+VERSIONING_ERROR_CODES: Tuple[str, ...] = ("UNSUPPORTED_API_VERSION",)
 
 #: The storefront codes a create call can be refused with, raised as
 #: :class:`StorefrontError`. ``STOREFRONT_NOT_WHITELISTED`` and ``STOREFRONT_INACTIVE``

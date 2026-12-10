@@ -1244,6 +1244,11 @@ with `success: false` and raises `CheckoutRefusedError`; input validation is HTT
 `ApiError` with the code on `error_code` (currently `IDEMPOTENCY_KEY_REQUIRED`, exported as
 `VALIDATION_ERROR_CODES`). Branch on the exception type, never on the HTTP status.
 
+`UNSUPPORTED_API_VERSION` (HTTP 400, exported in `VERSIONING_ERROR_CODES`) is an `ApiError` too.
+The API answers it when a `Dominaite-Version` header names an unknown version. Nothing runs, and
+`result["error"]["params"]` has `requested` and `supported`. The SDK does not send that header and
+does not retry this code.
+
 Every code in these tables is also a named constant on `ErrorCode`, a `str` enum, so
 `error.error_code == ErrorCode.ALREADY_PROCESSED` works against the plain string:
 
