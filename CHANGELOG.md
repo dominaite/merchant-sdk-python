@@ -22,6 +22,9 @@
   the settled set of an online payment.
 - `data["terminalPayment"]` on the `payment.succeeded` and `payment.failed` webhook data, typed as
   `PaymentEventTerminalPayment`.
+- `cancelReason` on a cancelled terminal payment (the code the create answered), and
+  `TerminalPaymentError.retry_with_new_key` for `TERMINAL_PAYMENT_DEVICE_OFFLINE` and
+  `IDENTITY_UNAVAILABLE`.
 - A 403 `TERMINAL_PAYMENTS_NOT_ENABLED` is an `AuthenticationError` with a message that says where
   to switch terminal payments on.
 - A terminal key refunds the terminal sales its own terminal payments started, through

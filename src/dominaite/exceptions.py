@@ -314,6 +314,12 @@ TERMINAL_PAYMENT_ERROR_CODES: Tuple[str, ...] = (
 #: The terminal payment codes where the same request can succeed later.
 _RETRYABLE_TERMINAL_PAYMENT_ERROR_CODES = frozenset({"TERMINAL_BUSY"})
 
+#: The terminal payment codes where the cause can be gone within seconds, so a NEW
+#: idempotency key can succeed (``retryWithNewKey`` in the contract).
+_RETRY_WITH_NEW_KEY_TERMINAL_PAYMENT_ERROR_CODES = frozenset(
+    {"TERMINAL_PAYMENT_DEVICE_OFFLINE", "IDENTITY_UNAVAILABLE"}
+)
+
 #: The ``failureCode`` values a failed refund can carry, in contract order. Treat a value
 #: that is not listed as ``REFUND_FAILED``.
 REFUND_FAILURE_CODES: Tuple[str, ...] = (
@@ -679,8 +685,9 @@ class RefundError(ApiError):
 class TerminalPaymentError(ApiError):
     """A terminal payment route answered with an error code instead of a payment.
 
-    ``http_status`` and ``error_code`` say what happened, and ``retryable`` whether the
-    same request can succeed later. Branch on ``error_code``:
+    ``http_status`` and ``error_code`` say what happened, ``retryable`` whether the
+    same request can succeed later, and ``retry_with_new_key`` whether a new request with
+    a NEW key can succeed soon. Branch on ``error_code``:
 
     - ``TERMINAL_BUSY`` (409, retryable): another request on this terminal is pending or
       claimed. Nothing was created. Read your own earlier attempt instead of sending
@@ -721,6 +728,10 @@ class TerminalPaymentError(ApiError):
         )
         #: True when the same request can succeed later (``TERMINAL_BUSY``).
         self.retryable = error_code in _RETRYABLE_TERMINAL_PAYMENT_ERROR_CODES
+        #: True when the request was cancelled and the cause may be gone soon, so a new
+        #: request with a NEW idempotency key can succeed (``TERMINAL_PAYMENT_DEVICE_OFFLINE``,
+        #: ``IDENTITY_UNAVAILABLE``). Never reuse the key.
+        self.retry_with_new_key = error_code in _RETRY_WITH_NEW_KEY_TERMINAL_PAYMENT_ERROR_CODES
 
 
 class WebhookVerificationError(DominaiteError):

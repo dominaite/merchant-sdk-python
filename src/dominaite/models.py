@@ -175,6 +175,10 @@ class TerminalPayment(_TerminalPaymentRequired, total=False):
     - ``claimedAt``, ``completedAt``: ISO 8601 UTC.
     - ``result``: on ``approved``, ``declined`` and ``unknown`` only. An empty dict on an
       ``unknown`` the terminal never reported.
+    - ``cancelReason``: on ``cancelled`` only, when the create answered one of the codes that
+      cancel the request (``TERMINAL_PAYMENT_NO_DEVICE``, ``TERMINAL_PAYMENT_MULTIPLE_DEVICES``,
+      ``TERMINAL_PAYMENT_DEVICE_OFFLINE`` or ``IDENTITY_UNAVAILABLE``). Absent otherwise. A
+      string this SDK does not know comes back as sent. Read it with ``payment.get("cancelReason")``.
     - ``transaction``: reads only (the create and its replay leave it out), and only once
       the payment record is linked. It can arrive later than the status.
     """
@@ -183,6 +187,7 @@ class TerminalPayment(_TerminalPaymentRequired, total=False):
     claimedAt: str
     completedAt: str
     result: TerminalPaymentResult
+    cancelReason: str
     transaction: TerminalPaymentTransaction
 
 

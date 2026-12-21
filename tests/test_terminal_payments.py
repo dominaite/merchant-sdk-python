@@ -494,6 +494,24 @@ def test_a_status_this_sdk_does_not_know_comes_back_as_sent_and_keeps_the_wait_g
     assert len(recorder.requests) == 4
 
 
+def test_a_cancelled_payment_exposes_its_cancel_reason_on_a_read_and_on_a_replay(client, urlopen):
+    cancelled = dict(PENDING, status="cancelled", cancelReason="TERMINAL_PAYMENT_DEVICE_OFFLINE")
+    urlopen(ok(cancelled, 200), ok(cancelled, 200))
+
+    replay = client.create_terminal_payment(**CREATE)
+    read = client.get_terminal_payment(PAYMENT_ID)
+
+    assert replay["cancelReason"] == "TERMINAL_PAYMENT_DEVICE_OFFLINE"
+    assert read["cancelReason"] == "TERMINAL_PAYMENT_DEVICE_OFFLINE"
+
+
+def test_a_payment_without_a_cancel_reason_gives_none_and_an_unknown_one_is_kept(client, urlopen):
+    urlopen(ok(PENDING), ok(dict(PENDING, status="cancelled", cancelReason="SOMETHING_NEW")))
+
+    assert client.get_terminal_payment(PAYMENT_ID).get("cancelReason") is None
+    assert client.get_terminal_payment(PAYMENT_ID)["cancelReason"] == "SOMETHING_NEW"
+
+
 def test_absent_optional_fields_stay_absent_and_an_empty_result_stays_empty(client, urlopen):
     bare = {k: v for k, v in PENDING.items() if k != "reference"}
     urlopen(ok(dict(bare, status="unknown", result={})))
@@ -557,6 +575,7 @@ def test_each_outcome_of_the_contract_arrives_as_the_error_the_sdk_documents(cli
             assert isinstance(error, TerminalPaymentError), code
             assert error.http_status == status, code
             assert error.retryable is (code == "TERMINAL_BUSY"), code
+            assert error.retry_with_new_key is bool(outcome.get("retryWithNewKey")), code
             assert len(recorder.requests) == 1, "not sent again"
 
 
