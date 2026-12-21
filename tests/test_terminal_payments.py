@@ -379,7 +379,7 @@ def test_a_missing_terminal_payment_on_a_read_is_a_terminal_payment_error(client
 
 
 def test_wait_loops_the_long_poll_until_the_status_is_final(client, urlopen):
-    transaction = {"id": "txn-1", "status": "approved", "linkedAt": "2026-12-01T10:00:09Z"}
+    transaction = {"id": "txn-1", "status": "succeeded", "linkedAt": "2026-12-01T10:00:09Z"}
     recorder = urlopen(
         ok(PENDING),
         ok(dict(PENDING, status="claimed")),
@@ -391,6 +391,7 @@ def test_wait_loops_the_long_poll_until_the_status_is_final(client, urlopen):
 
     assert payment["status"] == "approved"
     assert payment["transaction"] == transaction
+    assert payment["transaction"]["status"] == "succeeded"
     assert len(recorder.requests) == 4
     for request in recorder.requests:
         assert request.full_url == (

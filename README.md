@@ -841,7 +841,9 @@ The three calls:
   whole number from 0 to 25: the answer is held until the status is final, or until the wait
   ends. A call with `wait_seconds` is not cut by `timeout`: it waits at least `wait_seconds` plus
   10 seconds. Only a read carries `transaction`, the linked payment record (`transaction["id"]`
-  is the `data.transactionId` of the `payment.*` webhooks).
+  is the `data.transactionId` of the `payment.*` webhooks). `transaction["status"]` is the
+  payment record's own status (`succeeded`, `failed`, `refunded`, ...), not a register status: do
+  not compare it with `approved`.
 - `wait_for_terminal_payment(payment_id, give_up_after_seconds=400)` reads with the 25 second long
   poll until the status is final. The default limit is 400 seconds: the terminal app has 90
   seconds to take the request and 300 seconds for the result. The limit is checked between reads,
@@ -884,8 +886,8 @@ with `error_code`, `http_status` and `retryable`:
 | `TERMINAL_NOT_FOUND` | 404 | No terminal of yours with this TID, or at another location than your key. |
 | `TERMINAL_NOT_IN_POS_MODE` | 409 | The terminal does not take payments from the Dominaite POS app. |
 | `TERMINAL_PAYMENT_CURRENCY_MISMATCH` | 422 | The currency is not the one the terminal takes. |
-| `TERMINAL_PAYMENT_NO_DEVICE`, `TERMINAL_PAYMENT_MULTIPLE_DEVICES` | 409 | The app cannot take the request. It was created and cancelled. Fix the terminal app first, then use a **new** key. |
-| `TERMINAL_PAYMENT_DEVICE_OFFLINE` | 409 | The app has shown no sign of life for 2 minutes. The request was cancelled. Try again with a **new** key. `retry_with_new_key` is True. |
+| `TERMINAL_PAYMENT_NO_DEVICE`, `TERMINAL_PAYMENT_MULTIPLE_DEVICES` | 409 | No Dominaite POS app, or more than one, is activated for this terminal. The request was cancelled. Fix the terminal app first (one app activated), then use a **new** key. |
+| `TERMINAL_PAYMENT_DEVICE_OFFLINE` | 409 | The app has shown no sign of life for 2 minutes (off, asleep or no network). The request was cancelled. If the terminal was only asleep, wake it and try again at once with a **new** key. Otherwise check first that it is on with the app open. `retry_with_new_key` is True. |
 | `IDENTITY_UNAVAILABLE` | 503 | The terminal could not be reached. The request was cancelled. Try again with a **new** key. `retry_with_new_key` is True. The client does not retry it. |
 | `TERMINAL_PAYMENT_NOT_FOUND` | 404 | Read only: no payment with this id under your account. |
 | `INVALID_CURRENCY` | 400 | The currency is not an ISO 4217 code we know. |

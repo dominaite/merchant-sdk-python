@@ -699,8 +699,10 @@ class TerminalPaymentError(ApiError):
     - ``TERMINAL_PAYMENT_NO_DEVICE``, ``TERMINAL_PAYMENT_MULTIPLE_DEVICES``,
       ``TERMINAL_PAYMENT_DEVICE_OFFLINE`` (409) and ``IDENTITY_UNAVAILABLE`` (503): the
       request was created and at once cancelled. The same key answers that cancelled
-      request. Fix the cause, then use a NEW key. ``IDENTITY_UNAVAILABLE`` is not retried
-      by the client.
+      request. Fix the cause, then use a NEW key. ``TERMINAL_PAYMENT_DEVICE_OFFLINE`` means
+      the app showed no sign of life for 2 minutes: if the terminal was only asleep, wake
+      it and retry AT ONCE with a NEW key, otherwise check first that it is on with the
+      app open. ``IDENTITY_UNAVAILABLE`` is not retried by the client.
     - ``IDEMPOTENCY_KEY_REUSED`` (422): the key was first used for another tid, amount,
       currency or reference. ``IDEMPOTENCY_KEY_REQUIRED`` (400): the key was missing or
       too long.

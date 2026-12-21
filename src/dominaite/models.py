@@ -135,7 +135,9 @@ class TerminalPaymentTransaction(TypedDict):
     """The payment record linked to a register payment. Only reads carry it.
 
     ``id`` is the ``data.transactionId`` of this sale's ``payment.*`` webhooks. ``status``
-    is the payment record's status now: for money, it wins over the register payment's.
+    is the payment record's own status now (a :class:`PaymentStatus` value such as
+    ``succeeded``, ``failed`` or ``refunded``), NOT a register payment status like
+    ``approved``. For money, it wins over the register payment's status.
     ``linkedAt`` is ISO 8601 UTC.
     """
 
