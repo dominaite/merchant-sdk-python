@@ -1838,6 +1838,29 @@ def test_save_card_is_omitted_when_not_passed(client, urlopen):
     assert "saveCard" not in json.loads(recorder.last.data)
 
 
+def test_skip_payer_fields_is_sent_in_order_under_its_wire_name(client, urlopen):
+    recorder = urlopen(_ok())
+
+    client.create_checkout_session(
+        amount=2500, currency="EUR", order_reference="order-1042",
+        customer={"email": "a@example.com"},
+        skip_payer_fields=("phone", "firstName", "postalCode"),
+        idempotency_key=IDEMPOTENCY_KEY,
+    )
+
+    body = json.loads(recorder.last.data)
+    assert body["skipPayerFields"] == ["phone", "firstName", "postalCode"]
+    assert "skip_payer_fields" not in body
+
+
+def test_skip_payer_fields_is_omitted_when_not_passed(client, urlopen):
+    recorder = urlopen(_ok())
+
+    client.create_checkout_session(amount=2500, currency="EUR", order_reference="order-1042", idempotency_key=IDEMPOTENCY_KEY)
+
+    assert "skipPayerFields" not in json.loads(recorder.last.data)
+
+
 @pytest.mark.parametrize(
     "integration, sent",
     [

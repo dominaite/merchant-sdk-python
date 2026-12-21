@@ -1,9 +1,12 @@
 # Changelog
 
-## 0.8.0 (unreleased)
+## Unreleased
 
 ### Added
 
+- The SDK knows the error code `UNSUPPORTED_API_VERSION` (400, not retried), from contract
+  version 2026-10-17. It has an `ErrorCode` member and a `VERSIONING_ERROR_CODES` tuple. The SDK
+  does not send a `Dominaite-Version` header, so you only see this code if you add one.
 - Register payments (terminal payments): `create_terminal_payment()`, `get_terminal_payment()` and
   `wait_for_terminal_payment()`. They need a register key with the `terminal-payments` scope.
   `wait_for_terminal_payment()` reads with the 25 second long poll until the status is final, and
@@ -23,6 +26,13 @@
   to switch terminal payments on.
 - A terminal key refunds the terminal sales its own terminal payments started, through
   `transaction["id"]`. A payments key still refunds online payments only.
+
+## 0.8.0
+
+- `create_checkout_session` takes `skip_payer_fields`, sent as `skipPayerFields`. It lists the
+  payer fields the checkout widget must not ask for. The API accepts it from the gateway release
+  that follows #6306.
+- The `save_card` docs now say that `False` also hides the checkout's save-card checkbox.
 
 ## 0.7.0
 

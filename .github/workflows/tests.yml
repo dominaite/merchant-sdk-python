@@ -6,10 +6,8 @@ on:
 
 jobs:
   pytest:
-    # ubuntu-latest is Ubuntu 26.04 now, and setup-python has no Python 3.9 build for it
-    # ("The version '3.9' with architecture 'x64' was not found for Ubuntu 26.04").
-    # Ubuntu 24.04 has builds for 3.9 and for 3.12.
-    # TODO: go back to ubuntu-latest when the 3.9 leg is removed.
+    # ubuntu-latest is 26.04 now, and setup-python has no 3.9 build for it.
+    # 24.04 still has one, so the oldest supported interpreter keeps its job.
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false

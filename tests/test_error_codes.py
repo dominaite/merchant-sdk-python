@@ -20,6 +20,7 @@ from dominaite import (
     STOREFRONT_ERROR_CODES,
     SUBSCRIPTION_REFUSAL_ERROR_CODES,
     VALIDATION_ERROR_CODES,
+    VERSIONING_ERROR_CODES,
     WEBHOOK_ERROR_CODES,
     ErrorCode,
 )
@@ -106,6 +107,12 @@ def test_field_validation_codes_are_the_wire_contract_validation_group_in_order(
     ]
 
 
+def test_versioning_codes_are_the_wire_contract_versioning_group_400_not_retried():
+    group = WIRE["errorCodes"]["versioning"]
+    assert list(VERSIONING_ERROR_CODES) == [entry["code"] for entry in group]
+    assert all(entry["httpStatus"] == 400 and entry["retry"] is False for entry in group)
+
+
 def test_subscription_refusals_are_the_gateway_list():
     assert sorted(SUBSCRIPTION_REFUSAL_ERROR_CODES) == sorted(SUBSCRIPTION_REFUSALS)
 
@@ -138,6 +145,7 @@ def test_every_listed_code_has_a_named_constant_equal_to_the_wire_string():
         + RECURRING_ERROR_CODES
         + WEBHOOK_ERROR_CODES
         + FIELD_VALIDATION_CODES
+        + VERSIONING_ERROR_CODES
     )
     for code in grouped:
         assert getattr(ErrorCode, code) == code
@@ -155,5 +163,6 @@ def test_no_list_holds_a_code_twice():
         RECURRING_ERROR_CODES,
         WEBHOOK_ERROR_CODES,
         FIELD_VALIDATION_CODES,
+        VERSIONING_ERROR_CODES,
     ):
         assert len(set(codes)) == len(codes)
