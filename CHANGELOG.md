@@ -7,6 +7,28 @@
 - The SDK knows the error code `UNSUPPORTED_API_VERSION` (400, not retried), from contract
   version 2026-10-17. It has an `ErrorCode` member and a `VERSIONING_ERROR_CODES` tuple. The SDK
   does not send a `Dominaite-Version` header, so you only see this code if you add one.
+- Register payments (terminal payments): `create_terminal_payment()`, `get_terminal_payment()` and
+  `wait_for_terminal_payment()`. They need a register key with the `terminal-payments` scope.
+  `wait_for_terminal_payment()` reads with the 25 second long poll until the status is final, and
+  returns on every final status, `unknown` included. `unknown` means the card may be charged: do
+  not charge again, read the payment again later. An answer with no string `id` or `status`
+  raises `ApiError`. The `TerminalPayment` result type, `TerminalPaymentResult` and
+  `TerminalPaymentTransaction` describe the answer.
+- `REGISTER_PAYMENT_STATUSES`, `REGISTER_PAYMENT_FINAL_STATUSES`, `RegisterPaymentStatus`,
+  `TERMINAL_PAYMENT_ERROR_CODES`, `TerminalPaymentError`, `TERMINAL_PAYMENTS_PATH` and the matching
+  `ErrorCode` members. The statuses are separate from the checkout statuses. Do not use `is_paid()`
+  or `is_terminal()` for a terminal payment (`cancelled` is in both lists): use
+  `REGISTER_PAYMENT_FINAL_STATUSES`. Do not confuse it with the existing `TERMINAL_PAYMENT_STATUSES`,
+  the settled set of an online payment.
+- `data["terminalPayment"]` on the `payment.succeeded` and `payment.failed` webhook data, typed as
+  `PaymentEventTerminalPayment`.
+- `cancelReason` on a cancelled terminal payment (the code the create answered), and
+  `TerminalPaymentError.retry_with_new_key` for `TERMINAL_PAYMENT_DEVICE_OFFLINE` and
+  `IDENTITY_UNAVAILABLE`.
+- A 403 `TERMINAL_PAYMENTS_NOT_ENABLED` is an `AuthenticationError` with a message that says where
+  to switch terminal payments on.
+- A terminal key refunds the terminal sales its own terminal payments started, through
+  `transaction["id"]`. A payments key still refunds online payments only.
 
 ## 0.8.0
 

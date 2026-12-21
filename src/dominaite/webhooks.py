@@ -95,6 +95,23 @@ class WebhookEvent(_WebhookEventRequired, total=False):
     apiVersion: str
 
 
+class _PaymentEventTerminalPaymentRequired(TypedDict):
+    id: str
+    terminalReference: str
+
+
+class PaymentEventTerminalPayment(_PaymentEventTerminalPaymentRequired, total=False):
+    """The ``terminalPayment`` object of a ``payment.*`` event.
+
+    ``id`` is the same id as on :meth:`DominaiteClient.get_terminal_payment`.
+    ``terminalReference`` is ``TP`` and 16 characters, the invoice number the terminal used
+    for the sale. ``reference`` is the reference your register sent. It is None or absent
+    when it sent none.
+    """
+
+    reference: Optional[str]
+
+
 class _PaymentEventDataRequired(TypedDict):
     transactionId: str
     status: str
@@ -132,6 +149,11 @@ class PaymentEventData(_PaymentEventDataRequired, total=False):
     carry this same data, and False on every ``payment.*`` event. ``declineClass`` says why
     a ``payment.failed`` or a ``verification.failed`` was declined (:data:`DECLINE_CLASSES`).
     It can be None, for example when nobody declined the payment.
+
+    ``terminalPayment`` is on a ``payment.succeeded`` or ``payment.failed`` of a sale that
+    you started with :meth:`DominaiteClient.create_terminal_payment`: which register
+    payment it was. It is absent on every other event, so check that it is there before you
+    read it.
     """
 
     paymentMethod: Optional[str]
@@ -145,6 +167,7 @@ class PaymentEventData(_PaymentEventDataRequired, total=False):
     storedPaymentMethod: Optional[StoredPaymentMethod]
     verifyOnly: bool
     declineClass: Optional[str]
+    terminalPayment: PaymentEventTerminalPayment
 
 
 class _AgreementEventDataRequired(TypedDict):

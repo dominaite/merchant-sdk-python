@@ -26,6 +26,7 @@ from dominaite import (
     AgreementEventData,
     ChargeEventData,
     PaymentEventData,
+    PaymentEventTerminalPayment,
     StoredPaymentMethod,
     StoredPaymentMethodRetiredReason,
     StoredPaymentMethodStatus,
@@ -421,7 +422,11 @@ def test_the_exported_types_describe_the_wire_shape(event_type, body):
     decoded = json.loads(body if body is not None else _payment_body())
     shape = decoded if event_type is WebhookEvent else decoded["data"]
 
-    assert event_type.__required_keys__ | event_type.__optional_keys__ == set(shape)
+    keys = event_type.__required_keys__ | event_type.__optional_keys__
+    if event_type is PaymentEventData:
+        # Only the payment.* events of a sale started with create_terminal_payment carry it.
+        keys = keys - {"terminalPayment"}
+    assert keys == set(shape)
 
 
 @pytest.mark.parametrize(
@@ -514,6 +519,26 @@ def test_the_webhook_card_is_the_status_read_card_type():
     assert set(StoredPaymentMethod.__required_keys__) == set(json.loads(ACTIVE_CARD))
 
 
+def test_a_payment_event_of_a_terminal_sale_carries_terminal_payment_and_parses_without_it():
+    terminal_payment = (
+        '{"id":"3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b","terminalReference":"TP0123456789ABCDEF",'
+        '"reference":"receipt-1042"}'
+    )
+    body = _payment_body().replace(
+        '"verifyOnly":', '"terminalPayment":' + terminal_payment + ',"verifyOnly":'
+    )
+
+    data = _verified(body)["data"]
+
+    assert data["terminalPayment"] == json.loads(terminal_payment)
+    assert "terminalPayment" not in _verified(_payment_body())["data"]
+    # An optional key of the typed payload, so an event without it still fits the type.
+    assert "terminalPayment" in PaymentEventData.__optional_keys__
+    assert get_type_hints(PaymentEventData)["terminalPayment"] is PaymentEventTerminalPayment
+    assert set(PaymentEventTerminalPayment.__required_keys__) == {"id", "terminalReference"}
+    assert set(PaymentEventTerminalPayment.__optional_keys__) == {"reference"}
+
+
 def test_the_canonical_payment_vector_still_fits_the_required_keys():
     data = json.loads(BODY)["data"]
     assert PaymentEventData.__required_keys__ == set(data)
@@ -539,7 +564,10 @@ def test_a_verification_event_carries_the_payment_data_with_verify_only_true(dec
     assert event["type"] == "verification.failed"
     assert event["data"]["verifyOnly"] is True
     assert event["data"]["declineClass"] == expected
-    assert set(event["data"]) == PaymentEventData.__required_keys__ | PaymentEventData.__optional_keys__
+    # terminalPayment is on the payment.* events of a register sale only.
+    assert set(event["data"]) == (
+        PaymentEventData.__required_keys__ | PaymentEventData.__optional_keys__
+    ) - {"terminalPayment"}
 
 
 def test_a_payment_event_carries_the_psp_reference():

@@ -38,9 +38,11 @@ class PaymentStatus(str, Enum):
 #: Every status value the API can return today, in contract order.
 PAYMENT_STATUSES: Tuple[str, ...] = tuple(member.value for member in PaymentStatus)
 
-#: The statuses a payment does not leave on its own: stop polling on these. Everything
-#: else, including a value added to the API later, is still open. ``DISPUTED`` is not
-#: here: a dispute is still being decided.
+#: The statuses an ONLINE payment does not leave on its own: stop polling on these.
+#: Everything else, including a value added to the API later, is still open. ``DISPUTED``
+#: is not here: a dispute is still being decided. The name says "terminal" as in "ended",
+#: not "card terminal". A register payment started on a card terminal has its own list,
+#: :data:`REGISTER_PAYMENT_FINAL_STATUSES`.
 TERMINAL_PAYMENT_STATUSES: Tuple[str, ...] = (
     PaymentStatus.SUCCEEDED.value,
     PaymentStatus.FAILED.value,
@@ -68,8 +70,52 @@ def is_terminal(status: Optional[str]) -> bool:
     ``partially_refunded``. Not terminal: ``pending``, ``processing``,
     ``requires_capture``, ``disputed``, and any value this SDK does not recognise, so
     a status added to the API later keeps you polling instead of closing a live order.
+
+    For online payments only. Do not use it for a register payment
+    (:meth:`DominaiteClient.create_terminal_payment`): ``cancelled`` is in both lists
+    with another meaning, so use :data:`REGISTER_PAYMENT_FINAL_STATUSES`.
     """
     return status in TERMINAL_PAYMENT_STATUSES
+
+
+class RegisterPaymentStatus(str, Enum):
+    """The status of a register payment (a card payment started from your register on a
+    terminal), in the order the API contract lists them.
+
+    ``PENDING``: waiting for the app on the terminal to take the request, at most 90
+    seconds. ``CLAIMED``: the customer is paying. ``APPROVED``, ``DECLINED``, ``UNKNOWN``,
+    ``CANCELLED`` and ``EXPIRED`` are final, see :data:`REGISTER_PAYMENT_FINAL_STATUSES`.
+
+    These are NOT checkout or charge statuses. Do not use :func:`is_paid` or
+    :func:`is_terminal` for a register payment (``cancelled`` is in both lists, with
+    another meaning). Treat a value you do not recognise as still open.
+    """
+
+    PENDING = "pending"
+    CLAIMED = "claimed"
+    APPROVED = "approved"
+    DECLINED = "declined"
+    UNKNOWN = "unknown"
+    CANCELLED = "cancelled"
+    EXPIRED = "expired"
+
+
+#: Every register payment status the API can return today, in contract order.
+REGISTER_PAYMENT_STATUSES: Tuple[str, ...] = tuple(
+    member.value for member in RegisterPaymentStatus
+)
+
+#: The register payment statuses that end the wait, in contract order. ``approved``,
+#: ``declined``, ``cancelled`` and ``expired`` never change. ``unknown`` ends the wait too,
+#: but it can still move to ``approved`` or ``declined``: the card may be charged, so do
+#: not charge again by any other way, and read the payment again later.
+REGISTER_PAYMENT_FINAL_STATUSES: Tuple[str, ...] = (
+    RegisterPaymentStatus.APPROVED.value,
+    RegisterPaymentStatus.DECLINED.value,
+    RegisterPaymentStatus.UNKNOWN.value,
+    RegisterPaymentStatus.CANCELLED.value,
+    RegisterPaymentStatus.EXPIRED.value,
+)
 
 
 class StoredPaymentMethodStatus(str, Enum):
