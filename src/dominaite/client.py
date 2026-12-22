@@ -62,7 +62,7 @@ from .models import (
 )
 from .statuses import REGISTER_PAYMENT_FINAL_STATUSES
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 
 # There is no default base URL: an unset setting must fail at construction, not send
 # sandbox credentials to production. Pass one of these, or your own value.
